@@ -25,6 +25,22 @@ export default function KioskMode({ figures }) {
     }
   }, [figures]);
 
+  // 대기열 처리: 답변 준비/재생이 모두 끝나 대기 상태가 되면 대기열의 다음 질문을 이어서 답한다.
+  // (영상 종료뿐 아니라 답변 실패·음성 없음으로 대기 상태가 된 경우에도 대기열이 멈추지 않도록)
+  const queueAdvancingRef = useRef(false);
+  useEffect(() => {
+    if (isSpeaking || isLoading || queueAdvancingRef.current || questionQueue.length === 0) return;
+    const [nextItem, ...restQueue] = questionQueue;
+    queueAdvancingRef.current = true;
+    setQuestionQueue(restQueue);
+    console.log('📥 [Queue Processing] Executing next queued question:', nextItem.queryText);
+    setTimeout(() => {
+      queueAdvancingRef.current = false;
+      setQueryInput(nextItem.queryText);
+      fetchDialogue(nextItem.figureId, nextItem.queryText);
+    }, 400); // 400ms natural breathing interval
+  }, [isSpeaking, isLoading, questionQueue]);
+
   // 인물별 많이 들어온 질문 TOP 10: 인물을 바꾸거나 답변을 받을 때마다 새로 불러온다
   const lastAnswer = dialogueResult && !dialogueResult.isThinking && !dialogueResult.isGreeting ? dialogueResult : null;
   useEffect(() => {
@@ -180,22 +196,17 @@ export default function KioskMode({ figures }) {
     const clean = queryText.trim();
     if (!clean || !selectedFigure) return;
 
-    // 1. If exact same question is already currently speaking, replay cleanly without re-triggering thinking buffer
-    if (dialogueResult?.query === clean && isSpeaking && !dialogueResult?.isThinking) {
-      console.log('🔁 [Duplicate Click Guard] Current question already playing -> Replaying without thinking buffer');
-      if (avatarPlayerRef.current?.playWithSound) {
-        avatarPlayerRef.current.playWithSound();
-      }
+    const isBusy = isSpeaking || isLoading;
+
+    // 1. 지금 답하고 있는(또는 준비 중인) 질문을 다시 누르면 아무것도 하지 않는다.
+    //    예전에는 처음부터 다시 재생해, TOP 10 / 추천 질문을 누르면 답변이 도중에 처음으로 되돌아갔다.
+    if (isBusy && (dialogueResult?.query === clean || pendingQuery === clean)) {
+      console.log('🔁 [Duplicate Click Guard] This question is already being answered -> Ignoring click');
       return;
     }
 
-    // 2. Debounce rapid double-clicks on the exact same question while it is already loading
-    if (isLoading && pendingQuery === clean) {
-      console.log('⚡ [Debounce Guard] Already fetching this exact question -> Ignoring rapid duplicate click');
-      return;
-    }
-
-    if (isSpeaking && !forceImmediate) {
+    // 2. 답변을 준비하거나 재생하는 동안 누른 다른 질문은 대기열에 넣고, 답변이 끝나면 차례로 답한다.
+    if (isBusy && !forceImmediate) {
       setQuestionQueue(prev => {
         const isDuplicate = prev.some(item => item.queryText === clean && item.figureId === selectedFigure.id);
         if (isDuplicate) return prev;
@@ -959,7 +970,9 @@ export default function KioskMode({ figures }) {
                 <span>🔥</span>
                 <span>{selectedFigure?.name}에게 많이 묻는 질문 TOP 10</span>
               </h3>
-              <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>누르면 바로 질문합니다</span>
+              <span style={{ fontSize: '0.7rem', color: (isSpeaking || isLoading) ? '#a78bfa' : 'var(--text-muted)' }}>
+                {(isSpeaking || isLoading) ? '⏳ 지금 누르면 답변이 끝난 뒤 이어서 답합니다' : '누르면 바로 질문합니다'}
+              </span>
             </div>
 
             <p style={{
@@ -988,27 +1001,33 @@ export default function KioskMode({ figures }) {
                 gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
                 gap: '5px 8px'
               }}>
-                {topQuestions.map((item, idx) => (
+                {topQuestions.map((item, idx) => {
+                  const q = item.question.trim();
+                  const isQueued = questionQueue.some(qi => qi.queryText === q && qi.figureId === selectedFigure?.id);
+                  // 지금 답하고 있는 질문: 다시 눌러도 처음부터 재생되지 않도록 비활성화
+                  const isCurrent = (isSpeaking || isLoading) && (dialogueResult?.query === q || pendingQuery === q);
+                  return (
                   <li key={item.question} style={{ minWidth: 0 }}>
                     <button
                       type="button"
+                      disabled={isCurrent}
                       onClick={() => {
                         setQueryInput(item.question);
                         enqueueOrAsk(item.question);
                       }}
-                      title={item.question}
+                      title={isCurrent ? '지금 답변 중인 질문입니다' : isQueued ? '대기열에 등록됨 — 답변이 끝나면 이어서 답합니다' : item.question}
                       style={{
                         width: '100%',
                         display: 'flex',
                         alignItems: 'center',
                         gap: '7px',
-                        background: 'rgba(255, 255, 255, 0.04)',
-                        border: '1px solid rgba(255, 255, 255, 0.08)',
+                        background: isCurrent ? 'rgba(52, 211, 153, 0.1)' : isQueued ? 'rgba(167, 139, 250, 0.18)' : 'rgba(255, 255, 255, 0.04)',
+                        border: isCurrent ? '1px solid rgba(52, 211, 153, 0.45)' : isQueued ? '1px solid #a78bfa' : '1px solid rgba(255, 255, 255, 0.08)',
                         borderRadius: '8px',
                         padding: '5px 8px',
-                        color: 'var(--text-sub)',
+                        color: isCurrent ? '#a7f3d0' : isQueued ? '#e9d5ff' : 'var(--text-sub)',
                         fontSize: '0.76rem',
-                        cursor: 'pointer',
+                        cursor: isCurrent ? 'default' : 'pointer',
                         textAlign: 'left'
                       }}
                     >
@@ -1030,12 +1049,19 @@ export default function KioskMode({ figures }) {
                       <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                         {item.question}
                       </span>
-                      <span style={{ flexShrink: 0, fontSize: '0.68rem', color: 'var(--text-muted)' }}>
-                        {item.count}회
-                      </span>
+                      {isCurrent ? (
+                        <span style={{ flexShrink: 0, fontSize: '0.66rem', fontWeight: 700, color: '#34d399' }}>답변 중</span>
+                      ) : isQueued ? (
+                        <span style={{ flexShrink: 0, fontSize: '0.66rem', fontWeight: 700, color: '#c4b5fd', background: 'rgba(124, 58, 237, 0.35)', padding: '1px 5px', borderRadius: '6px' }}>대기 중</span>
+                      ) : (
+                        <span style={{ flexShrink: 0, fontSize: '0.68rem', color: 'var(--text-muted)' }}>
+                          {item.count}회
+                        </span>
+                      )}
                     </button>
                   </li>
-                ))}
+                  );
+                })}
               </ol>
             )}
           </div>
@@ -1081,21 +1107,8 @@ export default function KioskMode({ figures }) {
                 return;
               }
               console.log('🎬 [Speech Complete] Video finished -> Transition to Standby');
+              // 대기열의 다음 질문은 아래 대기열 처리 effect 가 이어서 실행한다
               setIsSpeaking(false);
-
-              // Seamless Queue processing: pop next item from queue with natural breathing interval
-              setQuestionQueue(prevQueue => {
-                if (prevQueue.length > 0) {
-                  const [nextItem, ...restQueue] = prevQueue;
-                  console.log('📥 [Queue Processing] Executing next queued question:', nextItem.queryText);
-                  setTimeout(() => {
-                    setQueryInput(nextItem.queryText);
-                    fetchDialogue(nextItem.figureId, nextItem.queryText);
-                  }, 400); // 400ms natural breathing interval
-                  return restQueue;
-                }
-                return prevQueue;
-              });
             }}
           />
         </div>
