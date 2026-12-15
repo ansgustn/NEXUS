@@ -1172,6 +1172,8 @@ def main():
     parser.add_argument("--keep-idle", action="store_true", help="Do not regenerate idle_blink_{figure}.mp4")
     parser.add_argument("--kind", choices=["doc", "thinking", "idle"], default="doc",
                         help="doc: 질문 영상, thinking: 답변을 준비하는 동안 나오는 '생각 중' 영상, idle: 대기 화면 영상")
+    parser.add_argument("--tasks-file", default=None,
+                        help="historical_docs.json 대신 이 JSON 목록의 질문을 렌더링 (서버의 RAG 미적중 질문 LTX 업그레이드용)")
     args = parser.parse_args()
 
     print("=" * 85)
@@ -1194,6 +1196,13 @@ def main():
 
     with open(DOCS_PATH, "r", encoding="utf-8") as f:
         docs = json.load(f)
+
+    if args.tasks_file:
+        # 방문객 질문(RAG 미적중) 영상: 대기 화면(idle_blink)은 건드리지 않는다
+        with open(args.tasks_file, "r", encoding="utf-8") as f:
+            docs = json.load(f)
+        args.kind = "doc"
+        args.keep_idle = True
 
     tasks = []
     if args.kind != "doc":
@@ -1397,6 +1406,8 @@ def main():
     print("\n" + "=" * 85)
     print(f"🎉 LTX-Video 2.3 배치 작업 완료: {success_count}/{len(tasks)} 성공!")
     print("=" * 85)
+    if args.tasks_file and success_count < len(tasks):
+        sys.exit(2)
 
 
 if __name__ == "__main__":

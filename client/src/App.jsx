@@ -1,6 +1,18 @@
 import React, { useState, useEffect } from 'react';
 import Navbar from './components/Navbar';
 import KioskMode from './components/KioskMode';
+import QuestionInsights from './components/QuestionInsights';
+
+// 운영자 화면은 주소 끝에 #/insights 를 붙여서 연다 (방문객 키오스크 화면에는 노출하지 않음)
+function useHashRoute() {
+  const [hash, setHash] = useState(() => window.location.hash);
+  useEffect(() => {
+    const onChange = () => setHash(window.location.hash);
+    window.addEventListener('hashchange', onChange);
+    return () => window.removeEventListener('hashchange', onChange);
+  }, []);
+  return hash;
+}
 
 const DEFAULT_FIGURES = [
   {
@@ -81,6 +93,7 @@ const DEFAULT_FIGURES = [
 export default function App() {
   const [figures, setFigures] = useState(DEFAULT_FIGURES);
   const [loading, setLoading] = useState(false);
+  const route = useHashRoute();
 
   useEffect(() => {
     const loadFigures = async () => {
@@ -122,7 +135,7 @@ export default function App() {
     <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
       <Navbar />
       <main style={{ flex: 1 }}>
-        <KioskMode figures={figures} />
+        {route.startsWith('#/insights') ? <QuestionInsights /> : <KioskMode figures={figures} />}
       </main>
       <footer style={{
         textAlign: 'center',

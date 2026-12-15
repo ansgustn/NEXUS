@@ -70,3 +70,10 @@ server/weights/portrait_clean_sources/
 Thumbs.db
 .vscode/
 .idea/
+
+# Visitor question stats & LTX upgrade runtime data
+server/data/question_log.json*
+server/data/ltx_upgrades.json*
+server/data/ltx_tasks/
+server/data/ltx_upgrade_log*.txt
+client/public/videos/ltx_q_*

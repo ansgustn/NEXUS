@@ -14,6 +14,8 @@ import { mergeVideoWithAudio } from './services/videoMergerService.js';
 import { findSimilarCachedDialogue, saveToSimilarityCache, getCachedDialogues } from './services/cacheService.js';
 import { generateLivePersonaLLM } from './services/llmService.js';
 import { getComfyEmbeddedPython } from './services/comfyPaths.js';
+import { logQuestion, getTopQuestions, getRagMissQuestions, getQuestionSummary, normalizeQuestion } from './services/questionStatsService.js';
+import { enqueueUpgrade, getUpgradeJobs } from './services/ltxUpgradeService.js';
 // 시대착오·비속어 판정은 키오스크 화면과 같은 파일을 쓴다 (목록이 서로 달라지지 않도록)
 import { isAnachronisticOrRude } from '../client/src/guardrail.js';
 
@@ -179,6 +181,70 @@ app.get('/api/figures', (req, res) => {
   res.json({ success: true, figures });
 });
 
+// API 1.1: 인물별 가장 많이 들어온 질문 TOP 10 (키오스크 표시용)
+app.get('/api/questions/top', (req, res) => {
+  const figureId = String(req.query.figureId || '').trim();
+  if (!figureId) return res.status(400).json({ success: false, error: "'figureId' 파라미터가 필요합니다." });
+  const limit = Math.min(Math.max(Number(req.query.limit) || 10, 1), 50);
+  const questions = getTopQuestions(figureId, limit).map(q => ({ question: q.question, count: q.count }));
+  res.json({ success: true, figureId, questions });
+});
+
+// API 1.2: 질문 통계 (운영자 화면): 인물별 TOP 10, RAG 미적중 질문, LTX-2.3 업그레이드 상태
+app.get('/api/questions/insights', (req, res) => {
+  try {
+    figures = JSON.parse(fs.readFileSync(figuresPath, 'utf-8'));
+  } catch (e) {}
+  const jobsByKey = new Map(getUpgradeJobs().map(j => [j.id, j]));
+  const withJob = (q) => {
+    const job = jobsByKey.get(`${q.figureId}::${q.key}`);
+    return {
+      ...q,
+      ltx: job ? { status: job.status, videoUrl: job.videoUrl, error: job.error, finishedAt: job.finishedAt } : null
+    };
+  };
+  res.json({
+    success: true,
+    summary: getQuestionSummary(),
+    figures: figures.map(f => ({
+      id: f.id,
+      name: f.name,
+      themeColor: f.themeColor,
+      top: getTopQuestions(f.id, 10).map(withJob),
+      ragMiss: getRagMissQuestions(f.id).map(withJob)
+    }))
+  });
+});
+
+// API 1.3: RAG 미적중 질문의 답변 영상을 LTX-2.3 고품질 영상으로 다시 렌더링 (대기열 처리)
+app.post('/api/questions/ltx-upgrade', (req, res) => {
+  const { figureId, question } = req.body || {};
+  const figure = figures.find(f => f.id === figureId);
+  if (!figure || !question || !String(question).trim()) {
+    return res.status(400).json({ success: false, error: "'figureId'와 'question'이 필요합니다." });
+  }
+  const key = normalizeQuestion(question);
+  const group = getRagMissQuestions(figureId).find(q => q.key === key);
+  if (!group) {
+    return res.status(404).json({ success: false, error: '질문 기록에서 RAG 미적중 질문으로 찾지 못했습니다.' });
+  }
+  try {
+    const job = enqueueUpgrade({
+      figure,
+      question: group.question,
+      speechText: group.lastSpeechText,
+      audioUrl: group.lastAudioUrl
+    });
+    res.json({ success: true, job });
+  } catch (err) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+app.get('/api/questions/ltx-jobs', (req, res) => {
+  res.json({ success: true, jobs: getUpgradeJobs() });
+});
+
 // API 2: Interactive Historical Persona RAG Dialogue Generation with Similarity Cache DB
 app.post('/api/dialogue', async (req, res) => {
   try {
@@ -245,6 +311,12 @@ app.post('/api/dialogue', async (req, res) => {
     console.log(`   ▶ 대상 인물 : '${figure.name}' (${figureId})`);
     console.log(`   ▶ 질문 내용 : "${cleanQuery}"\n`);
 
+    // 질문 통계 기록: 응답이 정상적으로 나간 질문만 남긴다 (경로마다 outcome 을 채운다)
+    const statLog = { figureId: figure.id, query: cleanQuery, outcome: null, ragHit: false, ragTopic: null };
+    res.on('finish', () => {
+      if (statLog.outcome && res.statusCode === 200) logQuestion(statLog);
+    });
+
     // Step 0: Persona Guardrail & Anachronism Detection (Plays 15s polite refusal video & speech)
     const FIGURE_REFUSALS = {
       'kim-koo': '허허, 그 물음은 우리 시대의 예의에 어긋나거나 내가 답하기 어려운 이야기구려. 나라와 독립을 위한 뜻깊은 대화를 나누어 봅시다.',
@@ -261,6 +333,7 @@ app.post('/api/dialogue', async (req, res) => {
       const refusalText = FIGURE_REFUSALS[figure.id] || `${figure.name}은(는) 예의를 갖춘 대화를 희망합니다.`;
       const refusalVideoUrl = `/videos/${figure.id}_refusal.mp4`;
       const refusalAudioUrl = `/audio/${figure.id}_refusal.mp3`;
+      statLog.outcome = 'refusal';
 
       return res.json({
         success: true,
@@ -297,12 +370,15 @@ app.post('/api/dialogue', async (req, res) => {
     // 캐시의 유사 질문 매칭을 먼저 쓰면 "매일 난중일기를 쓰신 이유"가 "난중일기를 쓰신 심정" 영상으로 가는 식으로
     // 낱말 몇 개만 겹치는 다른 질문의 영상이 재생된다.
     const preset = generateDialogueLocally(figureId, cleanQuery);
+    statLog.ragHit = Boolean(preset && preset.isPreset);
+    statLog.ragTopic = statLog.ragHit ? preset.matchedTopic : null;
     if (preset && preset.isPreset) {
       const hasRealVideo = preset.videoUrl && !preset.videoUrl.includes('idle_blink') && fs.existsSync(path.join(__dirname, '../client/public', preset.videoUrl));
       const validVideoUrl = hasRealVideo ? preset.videoUrl : null;
 
       if (validVideoUrl) {
         console.log(`📜 [Historical Docs Preset RETURN]: Matched preset for '${figure.name}': "${cleanQuery}" (Video: Genuine Video)`);
+        Object.assign(statLog, { outcome: 'preset', videoUrl: validVideoUrl, audioUrl: preset.audioUrl, speechText: preset.speechText });
         return res.json({
           ...preset,
           videoUrl: validVideoUrl,
@@ -327,6 +403,7 @@ app.post('/api/dialogue', async (req, res) => {
       const videoDiskPath = path.join(__dirname, '../client/public', cachedHit.videoUrl);
       if (fs.existsSync(videoDiskPath)) {
         console.log(`🎯 [Intelligent Cache RETURN]: Immediate authentic talking video for '${figure.name}': "${cleanQuery}" -> ${cachedHit.videoUrl}`);
+        Object.assign(statLog, { outcome: 'cache', videoUrl: cachedHit.videoUrl, audioUrl: cachedHit.audioUrl, speechText: cachedHit.speechText });
         return res.json({
           success: true,
           valid: true,
@@ -390,6 +467,7 @@ app.post('/api/dialogue', async (req, res) => {
           } catch (speakErr) {
             console.warn('[WebRTC Dispatch Warning]:', speakErr.message);
           }
+          Object.assign(statLog, { outcome: 'webrtc', speechText });
 
           return res.json({
             success: true,
@@ -460,6 +538,12 @@ app.post('/api/dialogue', async (req, res) => {
         }
       }
 
+      Object.assign(statLog, {
+        outcome: 'preset_generated',
+        videoUrl: videoResult?.videoUrl || null,
+        audioUrl: videoResult?.audioUrl || audioResult.audioUrl || preset.audioUrl,
+        speechText: preset.speechText
+      });
       return res.json({
         ...preset,
         audioUrl: videoResult?.audioUrl || audioResult.audioUrl || preset.audioUrl,
@@ -538,6 +622,12 @@ app.post('/api/dialogue', async (req, res) => {
       }
     }
 
+    Object.assign(statLog, {
+      outcome: 'llm',
+      videoUrl: videoResult.videoUrl || null,
+      audioUrl: videoResult.audioUrl || audioResult.audioUrl,
+      speechText: llmResult.speechText
+    });
     res.json({
       success: true,
       valid: true,

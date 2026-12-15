@@ -13,15 +13,32 @@ export default function KioskMode({ figures }) {
   const [isListening, setIsListening] = useState(false);
   const [dialogueError, setDialogueError] = useState(null);
   const [questionQueue, setQuestionQueue] = useState([]);
+  const [topQuestions, setTopQuestions] = useState([]);
 
   const avatarPlayerRef = useRef(null);
   const abortControllerRef = useRef(null);
+  const queryInputRef = useRef(null);
 
   useEffect(() => {
     if (figures.length > 0 && !selectedFigure) {
       setSelectedFigure(figures[0]);
     }
   }, [figures]);
+
+  // 인물별 많이 들어온 질문 TOP 10: 인물을 바꾸거나 답변을 받을 때마다 새로 불러온다
+  const lastAnswer = dialogueResult && !dialogueResult.isThinking && !dialogueResult.isGreeting ? dialogueResult : null;
+  useEffect(() => {
+    const figureId = selectedFigure?.id;
+    if (!figureId) return;
+    let cancelled = false;
+    fetch(`/api/questions/top?figureId=${encodeURIComponent(figureId)}&limit=10`)
+      .then(r => (r.ok ? r.json() : null))
+      .then(data => {
+        if (!cancelled && data?.success) setTopQuestions(data.questions || []);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [selectedFigure?.id, lastAnswer]);
 
   // Web Speech API STT Handler
   const startListening = () => {
@@ -671,22 +688,58 @@ export default function KioskMode({ figures }) {
 
             {/* Input Form */}
             <form onSubmit={handleAsk} style={{ display: 'flex', gap: '6px' }}>
-              <input
-                type="text"
-                value={queryInput}
-                onChange={(e) => setQueryInput(e.target.value)}
-                placeholder={isListening ? "🎙️ 말씀하시는 내용을 듣고 있습니다..." : `${selectedFigure?.name || '역사 인물'}에게 질문을 입력하세요...`}
-                style={{
-                  flex: 1,
-                  padding: '9px 12px',
-                  borderRadius: '8px',
-                  border: isListening ? '1px solid #ef4444' : '1px solid rgba(255, 255, 255, 0.12)',
-                  background: isListening ? 'rgba(239, 68, 68, 0.1)' : 'rgba(0, 0, 0, 0.35)',
-                  color: 'var(--text-main)',
-                  fontSize: '0.86rem',
-                  outline: 'none'
-                }}
-              />
+              <div style={{ flex: 1, position: 'relative', display: 'flex' }}>
+                <input
+                  ref={queryInputRef}
+                  type="text"
+                  value={queryInput}
+                  onChange={(e) => setQueryInput(e.target.value)}
+                  placeholder={isListening ? "🎙️ 말씀하시는 내용을 듣고 있습니다..." : `${selectedFigure?.name || '역사 인물'}에게 질문을 입력하세요...`}
+                  style={{
+                    flex: 1,
+                    width: '100%',
+                    padding: queryInput ? '9px 38px 9px 12px' : '9px 12px',
+                    borderRadius: '8px',
+                    border: isListening ? '1px solid #ef4444' : '1px solid rgba(255, 255, 255, 0.12)',
+                    background: isListening ? 'rgba(239, 68, 68, 0.1)' : 'rgba(0, 0, 0, 0.35)',
+                    color: 'var(--text-main)',
+                    fontSize: '0.86rem',
+                    outline: 'none'
+                  }}
+                />
+                {/* 입력한 질문 한 번에 지우기 (Backspace 를 여러 번 누르지 않아도 되도록) */}
+                {queryInput && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQueryInput('');
+                      queryInputRef.current?.focus();
+                    }}
+                    title="질문 지우기"
+                    aria-label="질문 지우기"
+                    style={{
+                      position: 'absolute',
+                      right: '6px',
+                      top: '50%',
+                      transform: 'translateY(-50%)',
+                      width: '26px',
+                      height: '26px',
+                      borderRadius: '50%',
+                      border: 'none',
+                      background: 'rgba(255, 255, 255, 0.14)',
+                      color: '#e2e8f0',
+                      fontSize: '0.82rem',
+                      lineHeight: 1,
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center'
+                    }}
+                  >
+                    ✕
+                  </button>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={startListening}
@@ -882,6 +935,108 @@ export default function KioskMode({ figures }) {
               }}>
                 "{currentSpeechText}"
               </p>
+            )}
+          </div>
+
+          {/* 인물별 많이 묻는 질문 TOP 10 (방문객 질문 집계) */}
+          <div className="glass-panel" style={{
+            padding: '12px 14px',
+            borderRadius: '14px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '8px'
+          }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '8px' }}>
+              <h3 style={{
+                fontSize: '0.88rem',
+                fontWeight: '700',
+                color: '#fb923c',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                margin: 0
+              }}>
+                <span>🔥</span>
+                <span>{selectedFigure?.name}에게 많이 묻는 질문 TOP 10</span>
+              </h3>
+              <span style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>누르면 바로 질문합니다</span>
+            </div>
+
+            <p style={{
+              margin: 0,
+              fontSize: '0.74rem',
+              lineHeight: 1.5,
+              color: '#fde68a',
+              background: 'rgba(251, 146, 60, 0.1)',
+              border: '1px solid rgba(251, 146, 60, 0.25)',
+              borderRadius: '8px',
+              padding: '6px 10px'
+            }}>
+              📢 방문객 여러분이 가장 많이 물어보신 질문입니다. 보내주신 질문은 더 정확한 답변과 고품질 영상으로 다음 업데이트에 반영하겠습니다.
+            </p>
+
+            {topQuestions.length === 0 ? (
+              <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', padding: '4px 2px' }}>
+                아직 집계된 질문이 없습니다. 첫 질문을 남겨 주세요!
+              </div>
+            ) : (
+              <ol style={{
+                listStyle: 'none',
+                margin: 0,
+                padding: 0,
+                display: 'grid',
+                gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                gap: '5px 8px'
+              }}>
+                {topQuestions.map((item, idx) => (
+                  <li key={item.question} style={{ minWidth: 0 }}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQueryInput(item.question);
+                        enqueueOrAsk(item.question);
+                      }}
+                      title={item.question}
+                      style={{
+                        width: '100%',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '7px',
+                        background: 'rgba(255, 255, 255, 0.04)',
+                        border: '1px solid rgba(255, 255, 255, 0.08)',
+                        borderRadius: '8px',
+                        padding: '5px 8px',
+                        color: 'var(--text-sub)',
+                        fontSize: '0.76rem',
+                        cursor: 'pointer',
+                        textAlign: 'left'
+                      }}
+                    >
+                      <span style={{
+                        flexShrink: 0,
+                        width: '20px',
+                        height: '20px',
+                        borderRadius: '6px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        fontSize: '0.7rem',
+                        fontWeight: '800',
+                        color: idx < 3 ? '#1a1a1a' : '#e2e8f0',
+                        background: idx < 3 ? '#fb923c' : 'rgba(255, 255, 255, 0.1)'
+                      }}>
+                        {idx + 1}
+                      </span>
+                      <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {item.question}
+                      </span>
+                      <span style={{ flexShrink: 0, fontSize: '0.68rem', color: 'var(--text-muted)' }}>
+                        {item.count}회
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ol>
             )}
           </div>
         </div>

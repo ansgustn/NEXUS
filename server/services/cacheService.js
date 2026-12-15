@@ -133,3 +133,33 @@ export function saveToSimilarityCache({ figureId, query, speechText, audioUrl, v
     console.error(`[Cache Save Error]:`, err.message);
   }
 }
+
+/**
+ * 같은 질문(표현만 다른 것 포함)의 캐시 영상을 새 영상(예: LTX-2.3 고품질 영상)으로 교체한다.
+ * matchesQuestion(query) 가 true 인 항목을 모두 갱신하고, 하나도 없으면 새로 추가한다.
+ */
+export function replaceCachedVideo({ figureId, question, matchesQuestion, speechText, audioUrl, videoUrl, engine }) {
+  if (!figureId || !question || !videoUrl) return 0;
+  const caches = getCachedDialogues();
+  let updated = 0;
+  for (const c of caches) {
+    if (c.figureId === figureId && matchesQuestion(c.query)) {
+      Object.assign(c, { videoUrl, audioUrl: audioUrl || c.audioUrl, speechText: speechText || c.speechText, engine, upgradedAt: new Date().toISOString() });
+      updated += 1;
+    }
+  }
+  if (!updated) {
+    caches.push({
+      id: `cache_${Date.now()}`,
+      figureId,
+      query: question.trim(),
+      speechText,
+      audioUrl,
+      videoUrl,
+      engine,
+      createdAt: new Date().toISOString()
+    });
+  }
+  fs.writeFileSync(CACHE_PATH, JSON.stringify(caches, null, 2), 'utf-8');
+  return updated || 1;
+}
